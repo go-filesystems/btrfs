@@ -369,5 +369,12 @@ func readSymlink(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot uint64
 	if err != nil {
 		return "", fmt.Errorf("btrfs: read symlink inode %d: %w", in.num, err)
 	}
+	// A symlink target never holds a NUL; a hole-only (zero-filled) body
+	// means the inline extent is missing.
+	for _, b := range data {
+		if b == 0 {
+			return "", fmt.Errorf("btrfs: read symlink inode %d: target data missing", in.num)
+		}
+	}
 	return string(data), nil
 }

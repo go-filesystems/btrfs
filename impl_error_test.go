@@ -318,9 +318,17 @@ func TestReadFileData_SearchTreeError(t *testing.T) {
 	})
 
 	in := &inodeItem{num: inoNum, size: fileSize, mode: 0x8000}
-	_, err := readFileData(imgBuf, 0, sb, testFsPhys, in)
-	if err == nil {
-		t.Fatal("expected error when file has no extent data items")
+	got, err := readFileData(imgBuf, 0, sb, testFsPhys, in)
+	if err != nil {
+		t.Fatalf("hole-only file must read as zeros: %v", err)
+	}
+	if len(got) != int(fileSize) {
+		t.Fatalf("got %d bytes, want %d", len(got), fileSize)
+	}
+	for _, b := range got {
+		if b != 0 {
+			t.Fatal("hole must read as zeros")
+		}
 	}
 }
 

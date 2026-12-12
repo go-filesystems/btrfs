@@ -260,9 +260,8 @@ func (p *devicePool) readStriped(buf []byte, logical uint64, c *chunkMapping, np
 		return 0, fmt.Errorf("btrfs: RAID%d read needs devid %d which is not in the pool (chunk at log 0x%X col %d row %d)",
 			nparity*5, s.devID, c.logStart, colInRow, rowNr)
 	}
-	if rowNr > math.MaxInt64/c.stripeLen {
-		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
-	}
+	// stripe_len is fixed (checkStripeLen) and logical < 2^63, so
+	// rowNr*stripeLen <= inChunk cannot wrap; only the sum needs checking.
 	perDevOff, err := stripeOffset(p.partOff, s.offset, rowNr*c.stripeLen+stripeOff)
 	if err != nil {
 		return 0, err
@@ -315,9 +314,6 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 	groupIdx := int(stripeNr % uint64(groups))
 	rowNr := stripeNr / uint64(groups)
 	stripeBase := groupIdx * subStripes
-	if rowNr > math.MaxInt64/c.stripeLen {
-		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
-	}
 	rowOff := rowNr*c.stripeLen + stripeOff
 
 	// Try each leg of the mirror pair in turn.

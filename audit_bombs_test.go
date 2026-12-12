@@ -72,6 +72,38 @@ func TestAudit_ChunkStripeCountBeyondItemRefused(t *testing.T) {
 	}
 }
 
+// The chunk map is capped: with maxChunks mappings already loaded, one more
+// distinct chunk is refused.
+func TestAudit_ChunkCountCapped(t *testing.T) {
+	const rootPhys = 1 << 20
+	le := binary.LittleEndian
+	img := make([]byte, 4<<20)
+	sb := buildMinimalSB(testNodeSize, uint64(len(img)))
+	sb.chunkLogAddr = rootPhys
+	leaf := makeEmptyLeaf()
+	le.PutUint64(leaf[0x30:], rootPhys)
+	d := make([]byte, chunkHeaderSize+chunkStripeSize)
+	le.PutUint64(d[chunkSize:], 1<<20)
+	le.PutUint16(d[chunkNumStripes:], 1)
+	if err := leafInsertItem(leaf, key{256, 0xE4, 1 << 40}, d); err != nil {
+		t.Fatal(err)
+	}
+	updateNodeCRC(leaf)
+	copy(img[rootPhys:], leaf)
+
+	// Keep the minimal SB's mapping (the tree must stay readable) and pad.
+	for len(sb.sysChunks) < maxChunks {
+		sb.sysChunks = append(sb.sysChunks, chunkMapping{logStart: 1<<50 + uint64(len(sb.sysChunks)), size: 1})
+	}
+	err := loadChunkTree(&rwaBuf{data: img}, 0, sb)
+	if !errors.Is(err, safeio.ErrLoopLimit) {
+		t.Fatalf("loadChunkTree = %v, want ErrLoopLimit", err)
+	}
+	if len(sb.sysChunks) != maxChunks {
+		t.Errorf("chunk map grew to %d", len(sb.sysChunks))
+	}
+}
+
 // parseAllStripes allocates from the bytes present, not from num_stripes.
 func TestAudit_ParseAllStripesBoundedByBuffer(t *testing.T) {
 	d := make([]byte, chunkHeaderSize+chunkStripeSize)
@@ -157,9 +189,23 @@ func TestAudit_LeafItemDataNoWrap(t *testing.T) {
 		{dataOff: 16, dataSize: math.MaxUint32},
 		{dataOff: math.MaxInt32, dataSize: math.MaxInt32},
 	} {
-		if it.data(buf) != nil {
-			t.Errorf("%+v returned data", it)
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%+v panicked: %v", it, r)
+				}
+			}()
+			if it.data(buf) != nil {
+				t.Errorf("%+v returned data", it)
+			}
+		}()
+	}
+	// The boundary: ending exactly at the buffer is valid, one past is not.
+	if got := (leafItem{dataOff: uint32(len(buf) - nodeHdrSize - 8), dataSize: 8}).data(buf); len(got) != 8 {
+		t.Errorf("item ending at the buffer: len %d", len(got))
+	}
+	if got := (leafItem{dataOff: uint32(len(buf) - nodeHdrSize - 7), dataSize: 8}).data(buf); got != nil {
+		t.Errorf("item one byte past the buffer returned data")
 	}
 	if got := (leafItem{dataOff: 0, dataSize: 8}).data(buf); len(got) != 8 {
 		t.Errorf("valid item len %d", len(got))
@@ -179,6 +225,25 @@ func TestAudit_StripeOffsetOverflow(t *testing.T) {
 	}
 	if off, err := stripeOffset(100, 10, 5); err != nil || off != 115 {
 		t.Errorf("off=%d err=%v", off, err)
+	}
+}
+
+// L1: a chunk item whose stripe offset overflows int64 is refused by every
+// read path, without any device read at the wrapped offset.
+func TestAudit_PoolStripeOffsetOverflowRefused(t *testing.T) {
+	for _, profile := range []uint64{0, blockGroupRAID1, blockGroupRAID0, blockGroupRAID10, blockGroupRAID5} {
+		pool, dev := stripedPool(profile, btrfsStripeLen)
+		for i := range pool.sb.sysChunks[0].stripes {
+			pool.sb.sysChunks[0].stripes[i].offset = math.MaxInt64 - 100
+		}
+		buf := make([]byte, 4096)
+		_, err := pool.ReadAt(buf, 1<<17+8192)
+		if !errors.Is(err, safeio.ErrOutOfBounds) {
+			t.Errorf("profile %#x: err = %v, want ErrOutOfBounds", profile, err)
+		}
+		if dev.calls != 0 {
+			t.Errorf("profile %#x: %d device reads at a wrapped offset", profile, dev.calls)
+		}
 	}
 }
 

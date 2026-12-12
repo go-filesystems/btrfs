@@ -232,7 +232,11 @@ func TestAudit_RowOffsetOverflow(t *testing.T) {
 	if _, err := rowStripeOffset(0, 0, math.MaxInt64/btrfsStripeLen+1, btrfsStripeLen, 0); !errors.Is(err, safeio.ErrOutOfBounds) {
 		t.Errorf("overflowing row accepted: %v", err)
 	}
-	if off, err := rowStripeOffset(0, 0, math.MaxInt64/btrfsStripeLen, btrfsStripeLen, 5); err != nil || off != math.MaxInt64/btrfsStripeLen*btrfsStripeLen+5 {
+	// A product that wraps uint64 to a small value (2^30 * 2^40 = 2^70 = 0).
+	if _, err := rowStripeOffset(0, 0, 1<<30, 1<<40, 7); !errors.Is(err, safeio.ErrOutOfBounds) {
+		t.Errorf("wrapping row product accepted: %v", err)
+	}
+	if off, err := rowStripeOffset(0, 0, math.MaxInt64/btrfsStripeLen,btrfsStripeLen, 5); err != nil || off != math.MaxInt64/btrfsStripeLen*btrfsStripeLen+5 {
 		t.Errorf("largest row: off=%d err=%v", off, err)
 	}
 }

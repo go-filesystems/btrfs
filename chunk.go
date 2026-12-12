@@ -15,6 +15,9 @@ import (
 // duplicate full-range chunk would let the allocator hand out the same
 // physical region twice, clobbering writes.
 func loadChunkTree(r io.ReaderAt, partOff int64, sb *superblock) error {
+	// Only the sys_chunk_array entries seeded before the walk can duplicate a
+	// chunk-tree item (tree keys are unique), so the duplicate scan stops there.
+	seeded := len(sb.sysChunks)
 	return walkLeaves(r, partOff, sb, sb.chunkLogAddr, func(buf []byte, items []leafItem) error {
 		le := binary.LittleEndian
 		for _, it := range items {
@@ -28,6 +31,11 @@ func loadChunkTree(r io.ReaderAt, partOff int64, sb *superblock) error {
 			numStripes := le.Uint16(d[chunkNumStripes:])
 			if numStripes == 0 {
 				continue
+			}
+			// tree-checker: the item must hold header + num_stripes stripes.
+			if len(d) < chunkHeaderSize+int(numStripes)*chunkStripeSize {
+				return fmt.Errorf("btrfs: chunk item at 0x%X: %d stripes do not fit in %d bytes: %w",
+					it.k.offset, numStripes, len(d), safeio.ErrOutOfBounds)
 			}
 			stripes := parseAllStripes(le, d, numStripes)
 			localIdx := -1
@@ -49,7 +57,10 @@ func loadChunkTree(r io.ReaderAt, partOff int64, sb *superblock) error {
 				subStripes:     le.Uint16(d[chunkSubStripes:]),
 				stripes:        stripes,
 			}
-			if !sb.hasChunkMapping(mapping) {
+			if !(&superblock{sysChunks: sb.sysChunks[:seeded]}).hasChunkMapping(mapping) {
+				if len(sb.sysChunks) >= maxChunks {
+					return fmt.Errorf("btrfs: more than %d chunks: %w", maxChunks, safeio.ErrLoopLimit)
+				}
 				sb.sysChunks = append(sb.sysChunks, mapping)
 			}
 		}

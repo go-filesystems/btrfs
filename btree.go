@@ -111,9 +111,10 @@ func parseLeafItems(buf []byte, n uint32) []leafItem {
 
 // itemData returns the data slice for a leaf item within the node buffer.
 func (it leafItem) data(buf []byte) []byte {
-	start := nodeHdrSize + int(it.dataOff)
-	end := start + int(it.dataSize)
-	if start < nodeHdrSize || end > len(buf) {
+	// uint64 arithmetic: on a 32-bit int, start+dataSize could wrap negative.
+	start := uint64(nodeHdrSize) + uint64(it.dataOff)
+	end := start + uint64(it.dataSize)
+	if end > uint64(len(buf)) {
 		return nil
 	}
 	return buf[start:end]

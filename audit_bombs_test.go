@@ -228,6 +228,15 @@ func TestAudit_StripeOffsetOverflow(t *testing.T) {
 	}
 }
 
+func TestAudit_RowOffsetOverflow(t *testing.T) {
+	if _, err := rowOffset(math.MaxInt64/btrfsStripeLen+1, btrfsStripeLen, 0); !errors.Is(err, safeio.ErrOutOfBounds) {
+		t.Errorf("overflowing row accepted: %v", err)
+	}
+	if off, err := rowOffset(math.MaxInt64/btrfsStripeLen, btrfsStripeLen, 5); err != nil || off != math.MaxInt64/btrfsStripeLen*btrfsStripeLen+5 {
+		t.Errorf("largest row: off=%d err=%v", off, err)
+	}
+}
+
 // L1: a chunk item whose stripe offset overflows int64 is refused by every
 // read path, without any device read at the wrapped offset.
 func TestAudit_PoolStripeOffsetOverflowRefused(t *testing.T) {

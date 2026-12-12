@@ -19,6 +19,15 @@ func stripeOffset(partOff int64, base, add uint64) (int64, error) {
 	return partOff + int64(sum), nil
 }
 
+// rowOffset returns rowNr*stripeLen+stripeOff, refusing a product that does
+// not fit in an int64.
+func rowOffset(rowNr, stripeLen, stripeOff uint64) (uint64, error) {
+	if stripeLen != 0 && rowNr > math.MaxInt64/stripeLen {
+		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
+	}
+	return rowNr*stripeLen + stripeOff, nil
+}
+
 // devicePool implements blockBackend on top of one or more leg devices
 // keyed by btrfs dev_item.devid. Every read goes through ReadAt which
 // decodes the address as `partOff + logical` (sb.physAddr is a
@@ -260,9 +269,11 @@ func (p *devicePool) readStriped(buf []byte, logical uint64, c *chunkMapping, np
 		return 0, fmt.Errorf("btrfs: RAID%d read needs devid %d which is not in the pool (chunk at log 0x%X col %d row %d)",
 			nparity*5, s.devID, c.logStart, colInRow, rowNr)
 	}
-	// stripe_len is fixed (checkStripeLen) and logical < 2^63, so
-	// rowNr*stripeLen <= inChunk cannot wrap; only the sum needs checking.
-	perDevOff, err := stripeOffset(p.partOff, s.offset, rowNr*c.stripeLen+stripeOff)
+	rowOff, err := rowOffset(rowNr, c.stripeLen, stripeOff)
+	if err != nil {
+		return 0, err
+	}
+	perDevOff, err := stripeOffset(p.partOff, s.offset, rowOff)
 	if err != nil {
 		return 0, err
 	}
@@ -314,7 +325,10 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 	groupIdx := int(stripeNr % uint64(groups))
 	rowNr := stripeNr / uint64(groups)
 	stripeBase := groupIdx * subStripes
-	rowOff := rowNr*c.stripeLen + stripeOff
+	rowOff, err := rowOffset(rowNr, c.stripeLen, stripeOff)
+	if err != nil {
+		return 0, err
+	}
 
 	// Try each leg of the mirror pair in turn.
 	var lastErr error

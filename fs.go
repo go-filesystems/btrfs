@@ -328,6 +328,9 @@ func (fs *btrfsFS) WriteFile(path string, data []byte, perm os.FileMode) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return writeFile(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, data, perm)
 }
 
@@ -336,6 +339,9 @@ func (fs *btrfsFS) MkDir(path string, perm os.FileMode) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return makeDir(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, perm)
 }
 
@@ -344,6 +350,9 @@ func (fs *btrfsFS) DeleteFile(path string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return deleteFile(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path)
 }
 
@@ -352,6 +361,9 @@ func (fs *btrfsFS) DeleteDir(path string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return deleteDir(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path)
 }
 
@@ -360,6 +372,9 @@ func (fs *btrfsFS) Rename(oldPath, newPath string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return renameEntry(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, oldPath, newPath)
 }
 
@@ -371,6 +386,9 @@ func (fs *btrfsFS) Link(oldPath, newPath string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return linkInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, oldPath, newPath)
 }
 
@@ -382,6 +400,9 @@ func (fs *btrfsFS) Symlink(target, linkPath string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return symlinkInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, target, linkPath)
 }
 
@@ -392,6 +413,9 @@ func (fs *btrfsFS) Chown(path string, uid, gid uint32) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return chownInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, uid, gid)
 }
 
@@ -402,6 +426,9 @@ func (fs *btrfsFS) Chmod(path string, perm os.FileMode) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return chmodInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, perm)
 }
 
@@ -411,6 +438,9 @@ func (fs *btrfsFS) Chtimes(path string, atime, mtime time.Time) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return chtimesInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, atime, mtime)
 }
 
@@ -425,6 +455,9 @@ func (fs *btrfsFS) Truncate(path string, newSize int64) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return truncateInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, uint64(newSize))
 }
 
@@ -444,6 +477,9 @@ func (fs *btrfsFS) SetXattr(path, name string, value []byte) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return setXattrInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, name, value)
 }
 
@@ -454,6 +490,9 @@ func (fs *btrfsFS) RemoveXattr(path, name string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 	return removeXattrInode(fs.rwa, fs.f, fs.partOffset, fs.sb, fs.sm, &fs.fsTreeRoot, path, name)
 }
 

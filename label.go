@@ -41,6 +41,9 @@ func (fs *btrfsFS) SetLabel(label string) error {
 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 
 	// Try each canonical mirror offset; the primary at 0x10000 must
 	// succeed, mirrors at 64 MiB / 256 GiB are best-effort.

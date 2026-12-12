@@ -2,6 +2,7 @@ package filesystem_btrfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -80,9 +81,11 @@ func readFileDataN(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot uint
 	}
 
 	items, err := collectPrefixItems(r, partOff, sb, fsTreeRoot, in.num, typeExtentData)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("btrfs: read extents for inode %d: %w", in.num, err)
 	}
+	// No EXTENT_DATA at all is a file made only of a hole (a sparse Truncate, or
+	// NO_HOLES): it reads as in.size zero bytes.
 
 	// H1: in.size is an attacker-controlled uint64 (up to 2^63). Bound the
 	// output allocation against the backing device size — no file can be

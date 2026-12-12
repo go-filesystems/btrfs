@@ -74,6 +74,9 @@ func (fs *btrfsFS) Grow(newSizeBytes int64) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 
 	cur := int64(fs.sb.totalBytes)
 	if newSizeBytes == cur {
@@ -157,6 +160,9 @@ func (fs *btrfsFS) Shrink(newSizeBytes int64) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	defer fs.invalidateCache()
+	if err := fs.sb.writeRefusal(); err != nil {
+		return err
+	}
 
 	cur := int64(fs.sb.totalBytes)
 	if newSizeBytes == cur {

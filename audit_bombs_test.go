@@ -236,7 +236,7 @@ func TestAudit_RowOffsetOverflow(t *testing.T) {
 	if _, err := rowStripeOffset(0, 0, 1<<30, 1<<40, 7); !errors.Is(err, safeio.ErrOutOfBounds) {
 		t.Errorf("wrapping row product accepted: %v", err)
 	}
-	if off, err := rowStripeOffset(0, 0, math.MaxInt64/btrfsStripeLen,btrfsStripeLen, 5); err != nil || off != math.MaxInt64/btrfsStripeLen*btrfsStripeLen+5 {
+	if off, err := rowStripeOffset(0, 0, math.MaxInt64/btrfsStripeLen, btrfsStripeLen, 5); err != nil || off != math.MaxInt64/btrfsStripeLen*btrfsStripeLen+5 {
 		t.Errorf("largest row: off=%d err=%v", off, err)
 	}
 }

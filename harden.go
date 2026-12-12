@@ -29,8 +29,9 @@ const (
 	maxTreeNodes = 1 << 20
 
 	// maxChunks bounds the chunk mappings kept in memory (each carries a
-	// stripe slice). 65536 chunks of 1 GiB cover 64 TiB.
-	maxChunks = 1 << 16
+	// stripe slice). 1<<20 chunks of 1 GiB cover 1 PiB, well past any
+	// single-device filesystem.
+	maxChunks = 1 << 20
 
 	// hardSizeCeiling is the fallback allocation ceiling used when the
 	// backing device's size cannot be determined. 1 GiB is far larger than

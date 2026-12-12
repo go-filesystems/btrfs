@@ -219,6 +219,9 @@ func (sm *spaceManager) remove(start, size uint64) {
 		return
 	}
 	end := start + size
+	if end < start { // wrapped: a hostile size must remove to the top, not nothing
+		end = ^uint64(0)
+	}
 	var next []freeExtent
 	for _, fe := range sm.freeExts {
 		feEnd := fe.physStart + fe.size

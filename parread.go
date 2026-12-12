@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"sync"
@@ -148,12 +149,21 @@ func inOrder[T any](n, w int, work func(i int) (T, error), emit func(i int, v T)
 // pooled: a kernel-written extent is at most 128 KiB, padded to a sector.
 const extentScratchMax = 1 << 20
 
+// maxCompressedDiskBytes bounds disk_num_bytes of a compressed extent:
+// BTRFS_MAX_COMPRESSED (128 KiB) plus one 64 KiB sector of padding.
+const maxCompressedDiskBytes = maxCompressedExtentRAM + 64<<10
+
 var extentScratch = sync.Pool{New: func() any { b := make([]byte, 0, 132<<10); return &b }}
 
 // getCompressed returns a buffer of n bytes for a compressed payload, bounded
 // against the device size as safeio.MakeBytes does. release gives it back once
 // the payload has been decoded (the decoders keep no reference to their input).
 func getCompressed(n uint64, dev int64) (buf []byte, release func(), err error) {
+	// The kernel never writes a compressed extent above BTRFS_MAX_COMPRESSED
+	// (128 KiB); allow one sector (up to 64 KiB) of padding on top.
+	if n > maxCompressedDiskBytes {
+		return nil, func() {}, fmt.Errorf("btrfs: compressed extent disk_num_bytes %d exceeds %d: %w", n, maxCompressedDiskBytes, safeio.ErrOutOfBounds)
+	}
 	if n == 0 || n > extentScratchMax || dev < 0 || n > uint64(dev) {
 		buf, err = safeio.MakeBytes(int64(n), dev)
 		return buf, func() {}, err

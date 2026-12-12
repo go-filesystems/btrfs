@@ -29,6 +29,11 @@ func loadChunkTree(r io.ReaderAt, partOff int64, sb *superblock) error {
 			if numStripes == 0 {
 				continue
 			}
+			// tree-checker: the item must hold header + num_stripes stripes.
+			if len(d) < chunkHeaderSize+int(numStripes)*chunkStripeSize {
+				return fmt.Errorf("btrfs: chunk item at 0x%X: %d stripes do not fit in %d bytes: %w",
+					it.k.offset, numStripes, len(d), safeio.ErrOutOfBounds)
+			}
 			stripes := parseAllStripes(le, d, numStripes)
 			localIdx := -1
 			var physOff uint64
@@ -50,6 +55,9 @@ func loadChunkTree(r io.ReaderAt, partOff int64, sb *superblock) error {
 				stripes:        stripes,
 			}
 			if !sb.hasChunkMapping(mapping) {
+				if len(sb.sysChunks) >= maxChunks {
+					return fmt.Errorf("btrfs: more than %d chunks: %w", maxChunks, safeio.ErrLoopLimit)
+				}
 				sb.sysChunks = append(sb.sysChunks, mapping)
 			}
 		}

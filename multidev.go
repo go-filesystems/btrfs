@@ -3,9 +3,21 @@ package filesystem_btrfs
 import (
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/go-volumes/safeio"
 )
+
+// stripeOffset returns partOff + base + add as a device offset, refusing a sum
+// that overflows int64 (stripe offsets come from the chunk item and are
+// attacker-controlled; a wrapped value reads from an unrelated place).
+func stripeOffset(partOff int64, base, add uint64) (int64, error) {
+	sum := base + add
+	if sum < base || sum > math.MaxInt64 || partOff < 0 || int64(sum) > math.MaxInt64-partOff {
+		return 0, fmt.Errorf("btrfs: stripe offset 0x%X+0x%X overflows: %w", base, add, safeio.ErrOutOfBounds)
+	}
+	return partOff + int64(sum), nil
+}
 
 // devicePool implements blockBackend on top of one or more leg devices
 // keyed by btrfs dev_item.devid. Every read goes through ReadAt which
@@ -150,7 +162,11 @@ func (p *devicePool) readSingleOrMirror(buf []byte, logical uint64, c *chunkMapp
 		if dev == nil {
 			return 0, nil, false
 		}
-		n, err := dev.ReadAt(buf, p.partOff+int64(s.offset+inChunk))
+		off, err := stripeOffset(p.partOff, s.offset, inChunk)
+		if err != nil {
+			return 0, err, true
+		}
+		n, err := dev.ReadAt(buf, off)
 		return n, err, true
 	}
 	// Prefer the local stripe (same device the FS was opened on) when
@@ -244,7 +260,13 @@ func (p *devicePool) readStriped(buf []byte, logical uint64, c *chunkMapping, np
 		return 0, fmt.Errorf("btrfs: RAID%d read needs devid %d which is not in the pool (chunk at log 0x%X col %d row %d)",
 			nparity*5, s.devID, c.logStart, colInRow, rowNr)
 	}
-	perDevOff := p.partOff + int64(s.offset+rowNr*c.stripeLen+stripeOff)
+	if rowNr > math.MaxInt64/c.stripeLen {
+		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
+	}
+	perDevOff, err := stripeOffset(p.partOff, s.offset, rowNr*c.stripeLen+stripeOff)
+	if err != nil {
+		return 0, err
+	}
 
 	// Cap the read at the stripe boundary; recurse if more is requested.
 	remainInStripe := int64(c.stripeLen - stripeOff)
@@ -293,7 +315,10 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 	groupIdx := int(stripeNr % uint64(groups))
 	rowNr := stripeNr / uint64(groups)
 	stripeBase := groupIdx * subStripes
-	perDevOff := p.partOff + int64(rowNr*c.stripeLen+stripeOff)
+	if rowNr > math.MaxInt64/c.stripeLen {
+		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
+	}
+	rowOff := rowNr*c.stripeLen + stripeOff
 
 	// Try each leg of the mirror pair in turn.
 	var lastErr error
@@ -304,9 +329,11 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 			continue
 		}
 		remainInStripe := int64(c.stripeLen - stripeOff)
-		// perDevOff already includes p.partOff; s.offset is partition-
-		// relative so add it (without partOff again).
-		absOff := perDevOff + int64(s.offset)
+		absOff, err := stripeOffset(p.partOff, s.offset, rowOff)
+		if err != nil {
+			lastErr = err
+			continue
+		}
 		if int64(len(buf)) <= remainInStripe {
 			n, err := dev.ReadAt(buf, absOff)
 			if err == nil {

@@ -299,7 +299,10 @@ func pickStripeForDevID(le binary.ByteOrder, chunkBuf []byte, numStripes uint16,
 // the RAID layout). Used by the multi-device router; SINGLE-device callers
 // can keep using pickStripeForDevID.
 func parseAllStripes(le binary.ByteOrder, chunkBuf []byte, numStripes uint16) []chunkStripe {
-	out := make([]chunkStripe, 0, numStripes)
+	// Allocate from the bytes actually present, never from the on-disk
+	// num_stripes field alone (the kernel requires the item size to match).
+	n := min(int(numStripes), max(0, len(chunkBuf)-chunkHeaderSize)/chunkStripeSize)
+	out := make([]chunkStripe, 0, n)
 	for i := uint16(0); i < numStripes; i++ {
 		base := chunkHeaderSize + int(i)*chunkStripeSize
 		if base+chunkStripeSize > len(chunkBuf) {
@@ -340,6 +343,9 @@ func parseSysChunkArray(le binary.ByteOrder, data []byte, ourDevID uint64) ([]ch
 		profile := le.Uint64(chunk[chunkType:])
 		stripeLen := le.Uint64(chunk[chunkStripeLen:])
 		subStripes := le.Uint16(chunk[chunkSubStripes:])
+		if off+chunkHeaderSize+int(numStripes)*chunkStripeSize > len(data) {
+			return nil, fmt.Errorf("btrfs: sys_chunk_array truncated: %d stripes do not fit", numStripes)
+		}
 		stripes := parseAllStripes(le, chunk, numStripes)
 		localIdx := -1
 		var physOff uint64

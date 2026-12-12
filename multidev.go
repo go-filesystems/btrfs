@@ -19,13 +19,13 @@ func stripeOffset(partOff int64, base, add uint64) (int64, error) {
 	return partOff + int64(sum), nil
 }
 
-// rowOffset returns rowNr*stripeLen+stripeOff, refusing a product that does
-// not fit in an int64.
-func rowOffset(rowNr, stripeLen, stripeOff uint64) (uint64, error) {
+// rowStripeOffset is stripeOffset for base + rowNr*stripeLen + stripeOff,
+// refusing a row product that does not fit in an int64.
+func rowStripeOffset(partOff int64, base, rowNr, stripeLen, stripeOff uint64) (int64, error) {
 	if stripeLen != 0 && rowNr > math.MaxInt64/stripeLen {
 		return 0, fmt.Errorf("btrfs: row %d overflows: %w", rowNr, safeio.ErrOutOfBounds)
 	}
-	return rowNr*stripeLen + stripeOff, nil
+	return stripeOffset(partOff, base, rowNr*stripeLen+stripeOff)
 }
 
 // devicePool implements blockBackend on top of one or more leg devices
@@ -269,11 +269,7 @@ func (p *devicePool) readStriped(buf []byte, logical uint64, c *chunkMapping, np
 		return 0, fmt.Errorf("btrfs: RAID%d read needs devid %d which is not in the pool (chunk at log 0x%X col %d row %d)",
 			nparity*5, s.devID, c.logStart, colInRow, rowNr)
 	}
-	rowOff, err := rowOffset(rowNr, c.stripeLen, stripeOff)
-	if err != nil {
-		return 0, err
-	}
-	perDevOff, err := stripeOffset(p.partOff, s.offset, rowOff)
+	perDevOff, err := rowStripeOffset(p.partOff, s.offset, rowNr, c.stripeLen, stripeOff)
 	if err != nil {
 		return 0, err
 	}
@@ -325,10 +321,6 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 	groupIdx := int(stripeNr % uint64(groups))
 	rowNr := stripeNr / uint64(groups)
 	stripeBase := groupIdx * subStripes
-	rowOff, err := rowOffset(rowNr, c.stripeLen, stripeOff)
-	if err != nil {
-		return 0, err
-	}
 
 	// Try each leg of the mirror pair in turn.
 	var lastErr error
@@ -339,7 +331,7 @@ func (p *devicePool) readRAID10(buf []byte, logical uint64, c *chunkMapping) (in
 			continue
 		}
 		remainInStripe := int64(c.stripeLen - stripeOff)
-		absOff, err := stripeOffset(p.partOff, s.offset, rowOff)
+		absOff, err := rowStripeOffset(p.partOff, s.offset, rowNr, c.stripeLen, stripeOff)
 		if err != nil {
 			lastErr = err
 			continue

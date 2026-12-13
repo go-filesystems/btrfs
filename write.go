@@ -696,9 +696,31 @@ func fsRootNodeLevel(rwaAt readerWriterAt, partOff int64, sb *superblock, logAdd
 	return parseNodeHeader(buf).level
 }
 
+// superblockMirrorOffsets are the physical offsets of the superblock copies
+// after the primary (64 MiB and 256 GiB), btrfs_sb_offset(1) and (2) in the
+// kernel (BTRFS_SUPER_MIRROR_SHIFT 12: 16 KiB << (12 * i)).
+var superblockMirrorOffsets = [...]int64{0x4000000, 0x4000000000}
+
+// physReader is implemented by backends whose ReadAt maps logical addresses
+// (devicePool); ReadPhysAt reads the raw physical offset.
+type physReader interface {
+	ReadPhysAt(buf []byte, off int64) (int, error)
+}
+
+// readPhysAt reads at a physical offset. Superblock copies are physical and
+// written physically, so they must be read physically too: ONE rule for both
+// directions (a logical read here could return another chunk's bytes, or
+// skip a mirror the write would then never refresh).
+func readPhysAt(r readerWriterAt, buf []byte, off int64) (int, error) {
+	if p, ok := r.(physReader); ok {
+		return p.ReadPhysAt(buf, off)
+	}
+	return r.ReadAt(buf, off)
+}
+
 func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsRoot uint64) error {
 	buf := make([]byte, sbfSize)
-	if _, err := rwaAt.ReadAt(buf, partOff+superblockOffset); err != nil {
+	if _, err := readPhysAt(rwaAt, buf, partOff+superblockOffset); err != nil {
 		return fmt.Errorf("btrfs: read superblock for update: %w", err)
 	}
 	if err := verifySuperblockRMW(sb, buf, partOff+superblockOffset); err != nil {
@@ -708,6 +730,16 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 	le.PutUint64(buf[sbfRootLogAddr:], sb.rootLogAddr)
 	gen := le.Uint64(buf[sbfGeneration:])
 	le.PutUint64(buf[sbfGeneration:], gen+1)
+	// This writer does not maintain the free-space tree. Like the kernel, mark
+	// it stale: open_ctree (fs/btrfs/disk-io.c:2992-2996) sees FREE_SPACE_TREE
+	// without FREE_SPACE_TREE_VALID, warns "free space tree is invalid" and
+	// rebuilds it (btrfs_rebuild_free_space_tree). Set before the mirror copy
+	// so primary and mirrors carry the same flags.
+	ro := le.Uint64(buf[sbfCompatROFlags:])
+	if ro&compatROFreeSpaceTree != 0 && ro&compatROFreeSpaceTreeValid != 0 {
+		ro &^= compatROFreeSpaceTreeValid
+		le.PutUint64(buf[sbfCompatROFlags:], ro)
+	}
 	// Barrier: every tree block of this transaction reaches the device before
 	// any superblock that points at it.
 	if err := syncDevice(rwaAt); err != nil {
@@ -716,12 +748,12 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 	// Mirrors first (best effort, populated and valid ones only), then the
 	// primary: a crash between the two leaves the older primary consistent
 	// with its own tree and the newer mirror recoverable by super-recover.
-	for _, mirrorOff := range []int64{0x4000000, 0x4000000000} {
+	for _, mirrorOff := range superblockMirrorOffsets {
 		if uint64(mirrorOff)+sbfSize > le.Uint64(buf[sbfTotalBytes:]) {
 			continue // slot lies outside the filesystem
 		}
 		mbuf := make([]byte, sbfSize)
-		if _, err := rwaAt.ReadAt(mbuf, partOff+mirrorOff); err != nil {
+		if _, err := readPhysAt(rwaAt, mbuf, partOff+mirrorOff); err != nil {
 			continue // image too small to carry this mirror
 		}
 		if le.Uint64(mbuf[sbfMagic:]) != sbMagic || verifySuperblockRMW(sb, mbuf, partOff+mirrorOff) != nil {
@@ -750,6 +782,7 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 		return fmt.Errorf("btrfs: sync superblock: %w", err)
 	}
 	sb.generation = gen + 1
+	sb.compatRO = ro
 	return nil
 }
 

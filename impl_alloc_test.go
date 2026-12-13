@@ -552,9 +552,7 @@ func TestLoadChunkTree_WithChunkItems(t *testing.T) {
 	le.PutUint16(badChunk[chunkNumStripes:], 0)
 	_ = leafInsertItem(chunkLeaf, key{3, 0xE4, 1000}, badChunk)
 
-	// Insert a CHUNK_ITEM with too-short data
-	shortChunk := make([]byte, chunkHeaderSize-1)
-	_ = leafInsertItem(chunkLeaf, key{4, 0xE4, 2000}, shortChunk)
+	// (A too-short CHUNK_ITEM is refused, not skipped: TestChunkItemShorterThanOneStripeRefused.)
 
 	le.PutUint64(chunkLeaf[0x50:], 1)
 	updateNodeCRC(chunkLeaf)

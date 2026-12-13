@@ -123,11 +123,33 @@ func (sm *spaceManager) reserveRootTreeReferencedTrees(r io.ReaderAt, partOff in
 				continue
 			}
 			if err := sm.reserveTreeNodes(r, partOff, sb, bytenr); err != nil {
+				// A deleted subvolume whose cleanup the kernel has not
+				// finished still has its ROOT_ITEM, but its blocks may
+				// already be freed and reused (or discarded): an unreadable
+				// tree there is expected, and the kernel mounts such an
+				// image. Everything readable was reserved above; only a
+				// live tree's failure is an error.
+				if rootItemIsDead(d) {
+					continue
+				}
 				return fmt.Errorf("tree at 0x%X: %w", bytenr, err)
 			}
 		}
 		return nil
 	})
+}
+
+// rootItemIsDead reports whether a ROOT_ITEM belongs to a deleted subvolume
+// awaiting cleanup: refs == 0 (btrfs_delete_subvolume clears it) or
+// BTRFS_ROOT_SUBVOL_DEAD (1<<48) in flags (kernel ctree.h / btrfs_root_item:
+// flags at 0xD0, refs at 0xD8).
+func rootItemIsDead(d []byte) bool {
+	const offFlags, offRefs = 0xD0, 0xD8
+	if len(d) < offRefs+4 {
+		return false
+	}
+	return binary.LittleEndian.Uint32(d[offRefs:]) == 0 ||
+		binary.LittleEndian.Uint64(d[offFlags:])&(1<<48) != 0
 }
 
 // reserveTreeNodes walks every node of a tree and marks its physical block as used.

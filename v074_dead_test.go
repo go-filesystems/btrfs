@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -165,5 +167,117 @@ func TestBuildSpaceManager_DataExtentIsNotFree(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no regular data extent in the fixture; the test would be vacuous")
+	}
+}
+
+// A tree being dropped may have lost some nodes; the nodes still allocated
+// beside the lost one must stay reserved (the kernel's cleaner resumes there).
+func TestWalkNodeAddrsLenient_KeepsSiblings(t *testing.T) {
+	img := filepath.Join(t.TempDir(), "f.img")
+	f0, err := Format(img, 32<<20, FormatConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 400; i++ {
+		if err := f0.WriteFile(fmt.Sprintf("/file-with-a-long-name-%04d.txt", i), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f0.Close()
+	fsys, err := Open(img, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fsys.(*btrfsFS)
+	defer fs.Close()
+	raw, err := os.Open(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	sb := fs.sb
+
+	root, err := readNode(raw, 0, sb, fs.fsTreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := parseNodeHeader(root)
+	if hdr.level == 0 || hdr.nItems < 2 {
+		t.Fatalf("fs tree root level %d with %d items: fixture too small to have siblings", hdr.level, hdr.nItems)
+	}
+	first := binary.LittleEndian.Uint64(root[nodeHdrSize+17:])
+	phys, err := sb.logToPhys(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("block gone")
+	r := rangeFailReader{r: raw, lo: phys, hi: phys + int64(sb.nodeSize), err: sentinel}
+
+	count := func(walk func(io.ReaderAt, int64, *superblock, uint64, func(uint64) error) error) (int, error) {
+		n := 0
+		err := walk(r, 0, sb, fs.fsTreeRoot, func(uint64) error { n++; return nil })
+		return n, err
+	}
+	if _, err := count(walkNodeAddrs); !errors.Is(err, sentinel) {
+		t.Errorf("strict walk: err = %v, want sentinel", err)
+	}
+	n, err := count(walkNodeAddrsLenient)
+	if err != nil {
+		t.Fatalf("lenient walk: %v", err)
+	}
+	if want := 1 + int(hdr.nItems); n < want {
+		t.Errorf("lenient walk visited %d nodes, want at least %d (root + every child, including siblings of the lost one)", n, want)
+	}
+}
+
+// A child pointer the chunk map cannot place ends only its own subtree in a
+// lenient walk; the strict walk refuses.
+func TestWalkNodeAddrsLenient_UnmappedChild(t *testing.T) {
+	img := filepath.Join(t.TempDir(), "f.img")
+	f0, err := Format(img, 32<<20, FormatConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 400; i++ {
+		if err := f0.WriteFile(fmt.Sprintf("/file-with-a-long-name-%04d.txt", i), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f0.Close()
+	fsys, err := Open(img, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fsys.(*btrfsFS)
+	defer fs.Close()
+	sb := fs.sb
+	data, err := os.ReadFile(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPhys, err := sb.logToPhys(fs.fsTreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := data[rootPhys : rootPhys+int64(sb.nodeSize)]
+	hdr := parseNodeHeader(node)
+	if hdr.level == 0 || hdr.nItems < 2 {
+		t.Fatal("fixture too small to have siblings")
+	}
+	binary.LittleEndian.PutUint64(node[nodeHdrSize+17:], 0x7FFF00000000) // unmapped
+	updateNodeCRC(node)
+	r := bytes.NewReader(data)
+
+	sm := &spaceManager{}
+	fn := sm.reserveNode(sb)
+	if err := walkNodeAddrs(r, 0, sb, fs.fsTreeRoot, fn); err == nil {
+		t.Error("strict walk: nil error for an unmapped child")
+	}
+	n := 0
+	if err := walkNodeAddrsLenient(r, 0, sb, fs.fsTreeRoot, func(a uint64) error { n++; return fn(a) }); err != nil {
+		t.Fatalf("lenient walk: %v", err)
+	}
+	if want := int(hdr.nItems); n < want {
+		t.Errorf("lenient walk visited %d nodes, want at least %d", n, want)
 	}
 }

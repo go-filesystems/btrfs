@@ -122,16 +122,17 @@ func (sm *spaceManager) reserveRootTreeReferencedTrees(r io.ReaderAt, partOff in
 			if bytenr == 0 {
 				continue
 			}
-			if err := sm.reserveTreeNodes(r, partOff, sb, bytenr); err != nil {
-				// A deleted subvolume whose cleanup the kernel has not
-				// finished still has its ROOT_ITEM, but its blocks may
-				// already be freed and reused (or discarded): an unreadable
-				// tree there is expected, and the kernel mounts such an
-				// image. Everything readable was reserved above; only a
-				// live tree's failure is an error.
-				if rootItemIsDead(d) {
-					continue
-				}
+			// A deleted subvolume whose cleanup the kernel has not finished
+			// still has its ROOT_ITEM, but part of its blocks may already be
+			// freed and reused (or discarded): an unreadable node there is
+			// expected, and the kernel mounts such an image. Walk it leniently
+			// (every readable node is still reserved); only a live tree's
+			// failure is an error.
+			walk := sm.reserveTreeNodes
+			if rootItemIsDead(d) {
+				walk = sm.reserveTreeNodesLenient
+			}
+			if err := walk(r, partOff, sb, bytenr); err != nil {
 				return fmt.Errorf("tree at 0x%X: %w", bytenr, err)
 			}
 		}
@@ -154,7 +155,16 @@ func rootItemIsDead(d []byte) bool {
 
 // reserveTreeNodes walks every node of a tree and marks its physical block as used.
 func (sm *spaceManager) reserveTreeNodes(r io.ReaderAt, partOff int64, sb *superblock, rootLogAddr uint64) error {
-	return walkNodeAddrs(r, partOff, sb, rootLogAddr, func(logAddr uint64) error {
+	return walkNodeAddrs(r, partOff, sb, rootLogAddr, sm.reserveNode(sb))
+}
+
+// reserveTreeNodesLenient is reserveTreeNodes for a tree being dropped.
+func (sm *spaceManager) reserveTreeNodesLenient(r io.ReaderAt, partOff int64, sb *superblock, rootLogAddr uint64) error {
+	return walkNodeAddrsLenient(r, partOff, sb, rootLogAddr, sm.reserveNode(sb))
+}
+
+func (sm *spaceManager) reserveNode(sb *superblock) func(uint64) error {
+	return func(logAddr uint64) error {
 		phys, local, err := sb.physRange(logAddr, uint64(sb.nodeSize))
 		if err != nil {
 			return fmt.Errorf("tree node 0x%X: %w", logAddr, err)
@@ -163,7 +173,7 @@ func (sm *spaceManager) reserveTreeNodes(r io.ReaderAt, partOff int64, sb *super
 			sm.remove(uint64(phys), uint64(sb.nodeSize))
 		}
 		return nil
-	})
+	}
 }
 
 // walkNodeAddrs calls fn for every node logical address reachable from root.
@@ -174,9 +184,18 @@ func walkNodeAddrs(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64,
 	return w.walk(r, partOff, sb, logAddr, 0, fn)
 }
 
+// walkNodeAddrsLenient is walkNodeAddrs for a tree being dropped: a node that
+// cannot be read or mapped ends only its own subtree, so the siblings still
+// allocated (right of drop_progress) are reserved.
+func walkNodeAddrsLenient(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64, fn func(uint64) error) error {
+	w := &addrWalk{seen: &safeio.VisitSet{}, guard: safeio.NewLoopGuard(maxTreeNodes), lenient: true}
+	return w.walk(r, partOff, sb, logAddr, 0, fn)
+}
+
 type addrWalk struct {
-	seen  *safeio.VisitSet
-	guard *safeio.LoopGuard
+	seen    *safeio.VisitSet
+	guard   *safeio.LoopGuard
+	lenient bool
 }
 
 func (w *addrWalk) walk(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64, depth int, fn func(uint64) error) error {
@@ -191,9 +210,15 @@ func (w *addrWalk) walk(r io.ReaderAt, partOff int64, sb *superblock, logAddr ui
 		return nil
 	}
 	if err := fn(logAddr); err != nil {
+		if w.lenient {
+			return nil
+		}
 		return err
 	}
 	buf, err := readNode(r, partOff, sb, logAddr)
+	if err != nil && w.lenient {
+		return nil // dead tree: skip this subtree, keep reserving its siblings
+	}
 	if err != nil {
 		// A node we cannot read is a node we cannot account for: the free list
 		// would offer its block to a later write.

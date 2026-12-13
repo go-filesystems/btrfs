@@ -521,7 +521,9 @@ func overwriteFile(rwaAt readerWriterAt, rws readerWriterAt, partOff int64,
 	ino uint64, newData []byte,
 ) error {
 	generation := sb.generation + 1
-	freeInodeExtents(rwaAt, partOff, sb, sm, *fsTreeRoot, ino)
+	if err := freeInodeExtents(rwaAt, partOff, sb, sm, *fsTreeRoot, ino); err != nil {
+		return fmt.Errorf("btrfs overwrite: %w", err)
+	}
 	newRoot, err := cowDeletePrefix(rws, rwaAt, partOff, sb, sm, *fsTreeRoot, ino, typeExtentData)
 	if err != nil {
 		return fmt.Errorf("btrfs overwrite: remove extents: %w", err)
@@ -553,11 +555,20 @@ func overwriteFile(rwaAt readerWriterAt, rws readerWriterAt, partOff int64,
 	return updateFsTreeRoot(rwaAt, partOff, sb, sm, *fsTreeRoot)
 }
 
-func freeInodeExtents(r io.ReaderAt, partOff int64, sb *superblock, sm *spaceManager, fsTreeRoot uint64, ino uint64) {
+// freeInodeExtents returns the inode's data extents to the free list. It
+// validates every extent BEFORE freeing any, and refuses (nothing freed) on an
+// unreadable item list or an extent outside every chunk, so a crafted
+// disk_bytenr cannot put a foreign range on the free list.
+func freeInodeExtents(r io.ReaderAt, partOff int64, sb *superblock, sm *spaceManager, fsTreeRoot uint64, ino uint64) error {
 	items, err := collectPrefixItems(r, partOff, sb, fsTreeRoot, ino, typeExtentData)
-	if err != nil {
-		return
+	if isNotFoundErr(err) {
+		return nil // an inode with no EXTENT_DATA items owns no data
 	}
+	if err != nil {
+		return fmt.Errorf("btrfs: list extents of inode %d: %w", ino, err)
+	}
+	type span struct{ phys, n uint64 }
+	var spans []span
 	le := binary.LittleEndian
 	for _, m := range items {
 		d := m.data
@@ -575,12 +586,18 @@ func freeInodeExtents(r io.ReaderAt, partOff int64, sb *superblock, sm *spaceMan
 		if diskBytenr == 0 {
 			continue
 		}
-		phys, err := sb.logToPhys(diskBytenr)
+		phys, local, err := sb.physRange(diskBytenr, diskNumBytes)
 		if err != nil {
-			continue
+			return fmt.Errorf("btrfs: extent of inode %d at 0x%X: %w", ino, diskBytenr, err)
 		}
-		sm.freeRange(uint64(phys), diskNumBytes)
+		if local {
+			spans = append(spans, span{uint64(phys), diskNumBytes})
+		}
 	}
+	for _, s := range spans {
+		sm.freeRange(s.phys, s.n)
+	}
+	return nil
 }
 
 // zeroSectorTail zeroes the bytes of the last sector of a file that follow its
@@ -716,6 +733,19 @@ func readPhysAt(r readerWriterAt, buf []byte, off int64) (int, error) {
 		return p.ReadPhysAt(buf, off)
 	}
 	return r.ReadAt(buf, off)
+}
+
+// clearFreeSpaceTreeValid clears compat_ro FREE_SPACE_TREE_VALID in a
+// superblock image when FREE_SPACE_TREE is set (the writer does not maintain
+// that tree). It reports whether the flags changed.
+func clearFreeSpaceTreeValid(buf []byte) bool {
+	le := binary.LittleEndian
+	ro := le.Uint64(buf[sbfCompatROFlags:])
+	if ro&compatROFreeSpaceTree != 0 && ro&compatROFreeSpaceTreeValid != 0 {
+		le.PutUint64(buf[sbfCompatROFlags:], ro&^compatROFreeSpaceTreeValid)
+		return true
+	}
+	return false
 }
 
 func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsRoot uint64) error {

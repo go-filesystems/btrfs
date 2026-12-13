@@ -191,7 +191,9 @@ func removeInode(rwaAt readerWriterAt, rws readerWriterAt, partOff int64,
 	}
 
 	// Free data blocks
-	freeInodeExtents(rwaAt, partOff, sb, sm, *fsTreeRoot, ino)
+	if err := freeInodeExtents(rwaAt, partOff, sb, sm, *fsTreeRoot, ino); err != nil {
+		return fmt.Errorf("btrfs remove: %w", err)
+	}
 
 	// Remove all EXTENT_DATA items
 	newRoot, err := cowDeletePrefix(rws, rwaAt, partOff, sb, sm, *fsTreeRoot, ino, typeExtentData)

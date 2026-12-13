@@ -43,6 +43,9 @@ const (
 // writeRefusal reports why writes must be refused, or nil. An unassigned bit
 // is refused too: it was defined after this code and its meaning is unknown.
 func (sb *superblock) writeRefusal() error {
+	if sb.spaceErr != nil {
+		return fmt.Errorf("btrfs: writes refused, the free-space map could not be built (reads still work): %w", sb.spaceErr)
+	}
 	if bad := sb.incompat & (incompatWriteRefusedSet | ^incompatKnownMask); bad != 0 {
 		return fmt.Errorf("%w: incompat flags 0x%X", ErrUnsupportedFeature, bad)
 	}

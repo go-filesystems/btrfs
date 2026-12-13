@@ -454,7 +454,7 @@ func buildDataExtentItemBytes(le binary.ByteOrder, owner, objectid, fileOffset u
 // updateSuperBytesUsed rewrites super.bytes_used in the primary superblock.
 func updateSuperBytesUsed(rwaAt readerWriterAt, partOff int64, sb *superblock, used uint64) error {
 	buf := make([]byte, sbfSize)
-	if _, err := rwaAt.ReadAt(buf, partOff+superblockOffset); err != nil {
+	if _, err := readPhysAt(rwaAt, buf, partOff+superblockOffset); err != nil {
 		return fmt.Errorf("read superblock for bytes_used: %w", err)
 	}
 	if err := verifySuperblockRMW(sb, buf, partOff+superblockOffset); err != nil {

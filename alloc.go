@@ -69,9 +69,11 @@ func buildSpaceManager(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot 
 	sm.reserveSuperblockStripes(uint64(sb.nodeSize))
 
 	// Step 3: walk the entire B-tree space and reserve node blocks.
-	_ = sm.reserveTreeNodes(r, partOff, sb, sb.rootLogAddr)
-	_ = sm.reserveTreeNodes(r, partOff, sb, sb.chunkLogAddr)
-	_ = sm.reserveTreeNodes(r, partOff, sb, fsTreeRoot)
+	for _, root := range []uint64{sb.rootLogAddr, sb.chunkLogAddr, fsTreeRoot} {
+		if err := sm.reserveTreeNodes(r, partOff, sb, root); err != nil {
+			return nil, fmt.Errorf("btrfs alloc: reserve tree nodes at 0x%X: %w", root, err)
+		}
+	}
 
 	// Step 3b: reserve the root node of every other tree the ROOT_TREE points
 	// at (EXTENT, DEV, CSUM, UUID, ...). These trees are referenced by ROOT_ITEM
@@ -79,7 +81,9 @@ func buildSpaceManager(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot 
 	// reach them. Without this, the COW allocator would hand out an extent/dev/
 	// csum/uuid block for new file data or metadata and corrupt the image (the
 	// kernel then fails open_ctree with a parent-transid mismatch on that block).
-	_ = sm.reserveRootTreeReferencedTrees(r, partOff, sb)
+	if err := sm.reserveRootTreeReferencedTrees(r, partOff, sb); err != nil {
+		return nil, fmt.Errorf("btrfs alloc: reserve referenced trees: %w", err)
+	}
 
 	// Step 4: remove data extents used by files.
 	if err := sm.reserveDataExtents(r, partOff, sb, fsTreeRoot); err != nil {
@@ -118,22 +122,58 @@ func (sm *spaceManager) reserveRootTreeReferencedTrees(r io.ReaderAt, partOff in
 			if bytenr == 0 {
 				continue
 			}
-			_ = sm.reserveTreeNodes(r, partOff, sb, bytenr)
+			// A deleted subvolume whose cleanup the kernel has not finished
+			// still has its ROOT_ITEM, but part of its blocks may already be
+			// freed and reused (or discarded): an unreadable node there is
+			// expected, and the kernel mounts such an image. Walk it leniently
+			// (every readable node is still reserved); only a live tree's
+			// failure is an error.
+			walk := sm.reserveTreeNodes
+			if rootItemIsDead(d) {
+				walk = sm.reserveTreeNodesLenient
+			}
+			if err := walk(r, partOff, sb, bytenr); err != nil {
+				return fmt.Errorf("tree at 0x%X: %w", bytenr, err)
+			}
 		}
 		return nil
 	})
 }
 
+// rootItemIsDead reports whether a ROOT_ITEM belongs to a deleted subvolume
+// awaiting cleanup: refs == 0 (btrfs_delete_subvolume clears it) or
+// BTRFS_ROOT_SUBVOL_DEAD (1<<48) in flags (kernel ctree.h / btrfs_root_item:
+// flags at 0xD0, refs at 0xD8).
+func rootItemIsDead(d []byte) bool {
+	const offFlags, offRefs = 0xD0, 0xD8
+	if len(d) < offRefs+4 {
+		return false
+	}
+	return binary.LittleEndian.Uint32(d[offRefs:]) == 0 ||
+		binary.LittleEndian.Uint64(d[offFlags:])&(1<<48) != 0
+}
+
 // reserveTreeNodes walks every node of a tree and marks its physical block as used.
 func (sm *spaceManager) reserveTreeNodes(r io.ReaderAt, partOff int64, sb *superblock, rootLogAddr uint64) error {
-	return walkNodeAddrs(r, partOff, sb, rootLogAddr, func(logAddr uint64) error {
-		phys, err := sb.logToPhys(logAddr)
+	return walkNodeAddrs(r, partOff, sb, rootLogAddr, sm.reserveNode(sb))
+}
+
+// reserveTreeNodesLenient is reserveTreeNodes for a tree being dropped.
+func (sm *spaceManager) reserveTreeNodesLenient(r io.ReaderAt, partOff int64, sb *superblock, rootLogAddr uint64) error {
+	return walkNodeAddrsLenient(r, partOff, sb, rootLogAddr, sm.reserveNode(sb))
+}
+
+func (sm *spaceManager) reserveNode(sb *superblock) func(uint64) error {
+	return func(logAddr uint64) error {
+		phys, local, err := sb.physRange(logAddr, uint64(sb.nodeSize))
 		if err != nil {
-			return nil // ignore unmapped addresses
+			return fmt.Errorf("tree node 0x%X: %w", logAddr, err)
 		}
-		sm.remove(uint64(phys), uint64(sb.nodeSize))
+		if local {
+			sm.remove(uint64(phys), uint64(sb.nodeSize))
+		}
 		return nil
-	})
+	}
 }
 
 // walkNodeAddrs calls fn for every node logical address reachable from root.
@@ -144,9 +184,18 @@ func walkNodeAddrs(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64,
 	return w.walk(r, partOff, sb, logAddr, 0, fn)
 }
 
+// walkNodeAddrsLenient is walkNodeAddrs for a tree being dropped: a node that
+// cannot be read or mapped ends only its own subtree, so the siblings still
+// allocated (right of drop_progress) are reserved.
+func walkNodeAddrsLenient(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64, fn func(uint64) error) error {
+	w := &addrWalk{seen: &safeio.VisitSet{}, guard: safeio.NewLoopGuard(maxTreeNodes), lenient: true}
+	return w.walk(r, partOff, sb, logAddr, 0, fn)
+}
+
 type addrWalk struct {
-	seen  *safeio.VisitSet
-	guard *safeio.LoopGuard
+	seen    *safeio.VisitSet
+	guard   *safeio.LoopGuard
+	lenient bool
 }
 
 func (w *addrWalk) walk(r io.ReaderAt, partOff int64, sb *superblock, logAddr uint64, depth int, fn func(uint64) error) error {
@@ -161,11 +210,19 @@ func (w *addrWalk) walk(r io.ReaderAt, partOff int64, sb *superblock, logAddr ui
 		return nil
 	}
 	if err := fn(logAddr); err != nil {
+		if w.lenient {
+			return nil
+		}
 		return err
 	}
 	buf, err := readNode(r, partOff, sb, logAddr)
+	if err != nil && w.lenient {
+		return nil // dead tree: skip this subtree, keep reserving its siblings
+	}
 	if err != nil {
-		return nil // tolerate read errors (may be in a different chunk)
+		// A node we cannot read is a node we cannot account for: the free list
+		// would offer its block to a later write.
+		return fmt.Errorf("btrfs: walkNodeAddrs: read node 0x%X: %w", logAddr, err)
 	}
 	hdr := parseNodeHeader(buf)
 	if hdr.level == 0 {
@@ -211,11 +268,13 @@ func (sm *spaceManager) reserveDataExtents(r io.ReaderAt, partOff int64, sb *sup
 			if diskBytenr == 0 {
 				continue // sparse
 			}
-			phys, err := sb.logToPhys(diskBytenr)
+			phys, local, err := sb.physRange(diskBytenr, diskNumBytes)
 			if err != nil {
-				continue
+				return fmt.Errorf("extent at 0x%X: %w", diskBytenr, err)
 			}
-			sm.remove(uint64(phys), diskNumBytes)
+			if local {
+				sm.remove(uint64(phys), diskNumBytes)
+			}
 		}
 		return nil
 	})

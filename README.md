@@ -42,6 +42,9 @@ https://btrfs.readthedocs.io/en/latest/
 - Multi-device/RAID *writes* are not implemented (reading multi-device pools is).
 - No online device add/remove or balance operations.
 - Only the crc32c checksum type is implemented; images using xxhash64, sha256 or blake2b are refused. Data (file content) checksums in the csum tree are not verified. On a checksum mismatch in a DUP/RAID1 chunk the other mirror is not tried yet.
+- Every write (WriteFile, MkDir, SetLabel, Grow, ...) is refused with `ErrUnsupportedFeature` on a filesystem whose superblock sets an incompat flag this package does not maintain (RAID5/6, zoned, extent tree v2, RAID stripe tree, simple quota, or any unassigned bit) or the `BLOCK_GROUP_TREE` / an unassigned compat_ro flag; reading such a filesystem still works. The free space tree is not maintained by writes.
+- A commit rewrites the 64 MiB and 256 GiB superblock mirrors when they are present and valid (a corrupt one is left alone), and flushes the device (when it can) before and after the primary superblock.
+- A file larger than its EXTENT_DATA items (including one with none, e.g. after a sparse `Truncate` or on a NO_HOLES image) reads the missing range as zeros.
 - Intended for testing and tooling; not recommended for production use.
 
 ## Judged by

@@ -1,6 +1,7 @@
 package filesystem_btrfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -665,9 +666,9 @@ func updateFsTreeRoot(rwaAt readerWriterAt, partOff int64, sb *superblock, sm *s
 	}
 	// Recompute the EXTENT_TREE so it exactly describes the live tree blocks and
 	// data extents after this transaction's COW churn. Done before writing the
-	// superblock so bytes_used and the extent tree commit together. Best-effort:
-	// a rebuild error leaves the prior extent tree in place (still mountable),
-	// so we surface it but do not abort the user's already-applied write.
+	// superblock so bytes_used and the extent tree commit together. A rebuild
+	// error aborts the commit: the superblock is not written, so the previous
+	// root (and its extent tree) stays the live, mountable one.
 	if rebErr := rebuildExtentTree(rwaAt, partOff, sb, sm); rebErr != nil {
 		return fmt.Errorf("btrfs: rebuild extent tree: %w", rebErr)
 	}
@@ -707,11 +708,57 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 	le.PutUint64(buf[sbfRootLogAddr:], sb.rootLogAddr)
 	gen := le.Uint64(buf[sbfGeneration:])
 	le.PutUint64(buf[sbfGeneration:], gen+1)
+	// Barrier: every tree block of this transaction reaches the device before
+	// any superblock that points at it.
+	if err := syncDevice(rwaAt); err != nil {
+		return fmt.Errorf("btrfs: sync before superblock: %w", err)
+	}
+	// Mirrors first (best effort, populated and valid ones only), then the
+	// primary: a crash between the two leaves the older primary consistent
+	// with its own tree and the newer mirror recoverable by super-recover.
+	for _, mirrorOff := range []int64{0x4000000, 0x4000000000} {
+		if uint64(mirrorOff)+sbfSize > le.Uint64(buf[sbfTotalBytes:]) {
+			continue // slot lies outside the filesystem
+		}
+		mbuf := make([]byte, sbfSize)
+		if _, err := rwaAt.ReadAt(mbuf, partOff+mirrorOff); err != nil {
+			continue // image too small to carry this mirror
+		}
+		if le.Uint64(mbuf[sbfMagic:]) != sbMagic || verifySuperblockRMW(sb, mbuf, partOff+mirrorOff) != nil {
+			continue // unpopulated or corrupt: leave it for a repair tool
+		}
+		if !bytes.Equal(mbuf[sbfUUID:sbfUUID+16], buf[sbfUUID:sbfUUID+16]) {
+			continue // another filesystem's superblock: not ours to rewrite
+		}
+		// The mirror becomes a full copy of the new primary (bytes_used,
+		// total_bytes, dev_item...) with only its own bytenr.
+		copy(mbuf, buf)
+		le.PutUint64(mbuf[sbfPhysAddr:], uint64(mirrorOff))
+		updateSuperblockCRC(mbuf)
+		if _, err := rwaAt.WriteAt(mbuf, partOff+mirrorOff); err != nil {
+			return fmt.Errorf("btrfs: write superblock mirror at %d: %w", mirrorOff, err)
+		}
+	}
+	if err := syncDevice(rwaAt); err != nil {
+		return fmt.Errorf("btrfs: sync superblock mirrors: %w", err)
+	}
 	updateSuperblockCRC(buf)
 	if _, err := rwaAt.WriteAt(buf, partOff+superblockOffset); err != nil {
 		return fmt.Errorf("btrfs: write superblock: %w", err)
 	}
+	if err := syncDevice(rwaAt); err != nil {
+		return fmt.Errorf("btrfs: sync superblock: %w", err)
+	}
 	sb.generation = gen + 1
+	return nil
+}
+
+// syncDevice flushes the device when the backend can (os.File, partition
+// wrappers forwarding Sync); in-memory backends have nothing to flush.
+func syncDevice(w any) error {
+	if s, ok := w.(interface{ Sync() error }); ok {
+		return s.Sync()
+	}
 	return nil
 }
 

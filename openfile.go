@@ -9,6 +9,7 @@ package filesystem_btrfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -49,7 +50,7 @@ func openBtrfsFile(fs *btrfsFS, root uint64, path string) (filesystem.File, erro
 	if in.size == 0 {
 		return f, nil
 	}
-	if f.items, err = collectPrefixItems(r, fs.partOffset, fs.sb, root, in.num, typeExtentData); err != nil {
+	if f.items, err = collectPrefixItems(r, fs.partOffset, fs.sb, root, in.num, typeExtentData); err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("btrfs: read extents for inode %d: %w", in.num, err)
 	}
 	// The kernel refuses overlapping extents (tree-checker); so does the reader,

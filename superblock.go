@@ -41,6 +41,11 @@ type superblock struct {
 	// IgnoreChecksums): tree-block checksums are then not verified.
 	csumType   uint16
 	ignoreCsum bool
+
+	// incompat and compatRO are the superblock feature flags; writeRefusal
+	// decides from them whether this package may modify the filesystem.
+	incompat uint64
+	compatRO uint64
 }
 
 // chunkStripe is one (device, physical-offset) pair within a chunk.
@@ -219,6 +224,8 @@ func readSuperblockAt(r io.ReaderAt, partOff, sbOff int64, ignoreCsum bool) (*su
 		chunkLogAddr: le.Uint64(buf[sbfChunkLogAddr:]),
 		generation:   le.Uint64(buf[sbfGeneration:]),
 		devID:        le.Uint64(buf[sbfDevItem:]), // dev_item.devid is first uint64
+		incompat:     le.Uint64(buf[sbfIncompatFlags:]),
+		compatRO:     le.Uint64(buf[sbfCompatROFlags:]),
 	}
 	copy(sb.uuid[:], buf[sbfUUID:sbfUUID+16])
 	copy(sb.label[:], buf[sbfLabel:sbfLabel+256])

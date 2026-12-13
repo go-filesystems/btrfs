@@ -108,3 +108,62 @@ func TestBuildSpaceManager_DeadRootUnreadableIsTolerated(t *testing.T) {
 		t.Errorf("deleted tree unreadable: err = %v, want nil", err)
 	}
 }
+
+// A file's data extent must be absent from the free list the space manager
+// builds: the allocator must never hand out a live data block.
+func TestBuildSpaceManager_DataExtentIsNotFree(t *testing.T) {
+	img := filepath.Join(t.TempDir(), "f.img")
+	f0, err := Format(img, 8<<20, FormatConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f0.WriteFile("/big.bin", bytes.Repeat([]byte{7}, 64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f0.Close()
+	fsys, err := Open(img, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fsys.(*btrfsFS)
+	defer fs.Close()
+	raw, err := os.Open(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	sm, err := buildSpaceManager(raw, 0, fs.sb, fs.fsTreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	if err := walkLeaves(raw, 0, fs.sb, fs.fsTreeRoot, func(buf []byte, items []leafItem) error {
+		for _, it := range items {
+			d := it.data(buf)
+			if it.k.typ != typeExtentData || len(d) < extDataRegularSize || d[extDataOffType] != extentDataRegular {
+				continue
+			}
+			bytenr := binary.LittleEndian.Uint64(d[extDataOffDiskBytenr:])
+			n := binary.LittleEndian.Uint64(d[extDataOffDiskNumBytes:])
+			if bytenr == 0 {
+				continue
+			}
+			phys, _, err := fs.sb.physRange(bytenr, n)
+			if err != nil {
+				return err
+			}
+			seen++
+			for _, fe := range sm.freeExts {
+				if uint64(phys) < fe.physStart+fe.size && fe.physStart < uint64(phys)+n {
+					t.Errorf("data extent [0x%X,+0x%X) overlaps free extent [0x%X,+0x%X)", phys, n, fe.physStart, fe.size)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seen == 0 {
+		t.Fatal("no regular data extent in the fixture; the test would be vacuous")
+	}
+}

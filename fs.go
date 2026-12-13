@@ -10,6 +10,7 @@
 package filesystem_btrfs
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -247,10 +248,15 @@ func OpenFromDevicesWithOptions(devs []BlockBackend, partIndex int, opts OpenOpt
 
 	sm, err := buildSpaceManager(pool, off, sb, fsRoot)
 	if err != nil {
-		// Reads do not need the map, and the kernel mounts images whose
-		// trees are partly unreadable to us (forensic IgnoreChecksums
-		// opens, missing devices): keep Open working and refuse every
-		// write with the cause instead (writeRefusal).
+		// A tree-block checksum failure is corruption and keeps failing
+		// Open with its typed error.
+		if errors.Is(err, ErrChecksum) {
+			pool.Close()
+			return nil, fmt.Errorf("btrfs: build space manager: %w", err)
+		}
+		// Any other unreadable node (unmapped address, missing device):
+		// reads do not need the map, so keep Open working and refuse
+		// every write with the cause instead (writeRefusal).
 		sb.spaceErr = fmt.Errorf("build space manager: %w", err)
 		sm = nil
 	}

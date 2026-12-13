@@ -326,11 +326,27 @@ func TestOpen_UnreadableLiveTreeRefusesWritesNotReads(t *testing.T) {
 	if victim == 0 {
 		t.Fatal("no live referenced tree in the fixture; the test would be vacuous")
 	}
-	phys, err := sb.logToPhys(victim)
+	// Point the victim's ROOT_ITEM at an unmapped address and re-seal the
+	// root leaf: the tree is unreadable, but not by a checksum failure (which
+	// keeps failing Open).
+	rp, err := sb.logToPhys(sb.rootLogAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data[phys+100] ^= 0xFF // csum mismatch on that tree's root node
+	rootLeaf := data[rp : rp+int64(sb.nodeSize)]
+	patched := false
+	for _, it := range parseLeafItems(rootLeaf, parseNodeHeader(rootLeaf).nItems) {
+		d := it.data(rootLeaf)
+		if it.k.typ == typeRootItem && len(d) >= 0xDC && binary.LittleEndian.Uint64(d[rootItemOffBytenr:]) == victim {
+			binary.LittleEndian.PutUint64(d[rootItemOffBytenr:], 0x999000)
+			patched = true
+			break
+		}
+	}
+	if !patched {
+		t.Fatal("victim root item not found in the root leaf")
+	}
+	updateNodeCRC(rootLeaf)
 	if err := os.WriteFile(img, data, 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -104,9 +104,15 @@ func TestOpen_BuildSpaceManagerError(t *testing.T) {
 	if err := os.WriteFile(p, img, 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	_, err := Open(p, 0)
-	if err == nil {
-		t.Fatal("expected error when fs tree root is at unmapped address")
+	// The map cannot be built, but reads do not need it: Open succeeds and
+	// every write is refused with the cause (#74).
+	g, err := Open(p, 0)
+	if err != nil {
+		return // an earlier refusal is equally acceptable
+	}
+	defer g.Close()
+	if err := g.WriteFile("/x.txt", []byte("x"), 0o644); err == nil {
+		t.Fatal("WriteFile succeeded with an unbuildable free-space map")
 	}
 }
 

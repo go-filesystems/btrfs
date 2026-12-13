@@ -70,6 +70,11 @@ func (fs *btrfsFS) SetLabel(label string) error {
 			}
 			continue // corrupt mirror: leave it for a repair tool
 		}
+		// A mirror slot holding another filesystem's superblock (stale
+		// leftover) must not be relabelled: it is not ours.
+		if i > 0 && !bytes.Equal(buf[sbfUUID:sbfUUID+16], fs.sb.uuid[:]) {
+			continue
+		}
 
 		// Zero the label slot, then copy. Keeps the trailing bytes clean
 		// when the new label is shorter than the previous one.

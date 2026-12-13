@@ -260,7 +260,7 @@ func (fs *btrfsFS) deleteLeafItemInPlace(phys int64, objID uint64, typ uint8, of
 // sys_chunk_array_size. A missing entry is not an error. Caller holds fs.mu.
 func (fs *btrfsFS) deleteSysChunkArrayEntryLocked(logStart uint64) error {
 	buf := make([]byte, sbfSize)
-	if _, err := fs.rwa.ReadAt(buf, fs.partOffset+superblockOffset); err != nil {
+	if _, err := readPhysAt(fs.rwa, buf, fs.partOffset+superblockOffset); err != nil {
 		return fmt.Errorf("read superblock: %w", err)
 	}
 	if err := verifySuperblockRMW(fs.sb, buf, fs.partOffset+superblockOffset); err != nil {

@@ -550,8 +550,10 @@ func TestFreeInodeExtents_UnmappedLogAddr(t *testing.T) {
 
 	sm := &spaceManager{nodeSize: testNodeSize, freeExts: []freeExtent{{physStart: 0, size: testImageSize / 2}}}
 	initialLen := len(sm.freeExts)
-	freeInodeExtents(imgBuf, 0, sb, sm, testFsPhys, inoNum)
-	// logToPhys fails for 0x999000 → continue → freeExts unchanged
+	if err := freeInodeExtents(imgBuf, 0, sb, sm, testFsPhys, inoNum); err == nil {
+		t.Fatal("expected an error for an unmapped extent (#73)")
+	}
+	// logToPhys fails for 0x999000 → refusal → freeExts unchanged
 	if len(sm.freeExts) != initialLen {
 		t.Fatalf("freeExts changed unexpectedly: %d → %d", initialLen, len(sm.freeExts))
 	}
@@ -965,7 +967,7 @@ func TestWalkNodeAddrs_InternalTruncated(t *testing.T) {
 
 func TestReserveTreeNodes_UnmappedNode(t *testing.T) {
 	// reserveTreeNodes calls walkNodeAddrs and then logToPhys.
-	// If logToPhys fails (unmapped address), it just returns nil (ignore).
+	// If the address is unmapped, it must return an error (#73).
 	sb := &superblock{
 		nodeSize:   testNodeSize,
 		sectorSize: testNodeSize,
@@ -977,7 +979,7 @@ func TestReserveTreeNodes_UnmappedNode(t *testing.T) {
 	sm := &spaceManager{nodeSize: testNodeSize}
 	// reserveTreeNodes called for root tree root = testRootPhys which is OUTSIDE the chunk
 	err := sm.reserveTreeNodes(imgBuf, 0, sb, testRootPhys)
-	if err != nil {
-		t.Fatalf("expected nil (ignore unmapped), got %v", err)
+	if err == nil {
+		t.Fatal("expected an error for an unmapped node")
 	}
 }

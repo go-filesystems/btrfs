@@ -422,6 +422,30 @@ func (sb *superblock) logToPhys(logAddr uint64) (int64, error) {
 	return int64(m.physStart + (logAddr - m.logStart)), nil
 }
 
+// physRange resolves the logical range [logAddr, logAddr+n) to a physical
+// offset on this device. It refuses an address outside every chunk and a range
+// that overflows or runs past the end of its chunk (a crafted extent must not
+// steer an allocation or a free onto another chunk's bytes). local is false,
+// with a nil error, when the chunk has no stripe on this device: the range is
+// real but not ours to account for.
+func (sb *superblock) physRange(logAddr, n uint64) (phys int64, local bool, err error) {
+	m, err := sb.lookupChunk(logAddr)
+	if err != nil {
+		return 0, false, err
+	}
+	rel := logAddr - m.logStart
+	if n > m.size || rel > m.size-n {
+		return 0, false, fmt.Errorf("btrfs: logical range 0x%X+0x%X runs past its chunk (0x%X+0x%X)", logAddr, n, m.logStart, m.size)
+	}
+	if m.localStripeIdx < 0 {
+		return 0, false, nil
+	}
+	if m.physStart+rel < m.physStart || m.physStart+rel > 1<<62 {
+		return 0, false, fmt.Errorf("btrfs: logical address 0x%X maps to an implausible physical offset", logAddr)
+	}
+	return int64(m.physStart + rel), true, nil
+}
+
 // physAddr returns the address that callers feed to fs.f.ReadAt. With the
 // device pool router (multidev.go) the read API takes (partOff + logical
 // address), and the pool resolves chunk + stripe per profile internally.

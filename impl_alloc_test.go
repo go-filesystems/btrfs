@@ -394,16 +394,16 @@ func TestWalkNodeAddrs_ChildFnError(t *testing.T) {
 }
 
 func TestWalkNodeAddrs_ReadError(t *testing.T) {
-	// readNode fails but walkNodeAddrs should tolerate it (returns nil)
+	// readNode fails and walkNodeAddrs must surface it (#74)
 	sb := buildMinimalSB(testNodeSize, testImageSize)
 	var visited []uint64
 	err := walkNodeAddrs(&rwaBuf{data: make([]byte, testImageSize)}, 0, sb, 0x999000, func(a uint64) error {
 		visited = append(visited, a)
 		return nil
 	})
-	// The fn is called first (for the root), but readNode fails → tolerate → nil
-	if err != nil {
-		t.Fatalf("expected nil on read error, got %v", err)
+	// The fn is called first (for the root), then readNode fails → error
+	if err == nil {
+		t.Fatal("expected an error on read failure, got nil")
 	}
 	// fn was called for root logAddr even if readNode fails
 	if len(visited) == 0 {

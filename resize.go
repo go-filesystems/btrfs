@@ -507,7 +507,7 @@ func (fs *btrfsFS) devTreeRootLocked() (uint64, error) {
 // must hold fs.mu.
 func (fs *btrfsFS) rewriteSysChunkArrayEntryLocked(logStart, newSize uint64) error {
 	buf := make([]byte, sbfSize)
-	if _, err := fs.rwa.ReadAt(buf, fs.partOffset+superblockOffset); err != nil {
+	if _, err := readPhysAt(fs.rwa, buf, fs.partOffset+superblockOffset); err != nil {
 		return fmt.Errorf("read superblock: %w", err)
 	}
 	if err := verifySuperblockRMW(fs.sb, buf, fs.partOffset+superblockOffset); err != nil {
@@ -554,13 +554,19 @@ func (fs *btrfsFS) rewriteSysChunkArrayEntryLocked(logStart, newSize uint64) err
 // fs.mu.
 func (fs *btrfsFS) rewriteResizedSuperblockLocked(newTotalBytes uint64) error {
 	buf := make([]byte, sbfSize)
-	if _, err := fs.rwa.ReadAt(buf, fs.partOffset+superblockOffset); err != nil {
+	if _, err := readPhysAt(fs.rwa, buf, fs.partOffset+superblockOffset); err != nil {
 		return fmt.Errorf("read superblock: %w", err)
 	}
 	if err := verifySuperblockRMW(fs.sb, buf, fs.partOffset+superblockOffset); err != nil {
 		return err
 	}
 	le := binary.LittleEndian
+
+	// This writer does not maintain the free-space tree, and the block
+	// group lengths just changed: clear FREE_SPACE_TREE_VALID so the kernel
+	// rebuilds the tree instead of trusting a stale one.
+	clearFreeSpaceTreeValid(buf)
+	fs.sb.compatRO = le.Uint64(buf[sbfCompatROFlags:])
 
 	le.PutUint64(buf[sbfTotalBytes:], newTotalBytes)
 	le.PutUint64(buf[sbfChunkLogAddr:], fs.sb.chunkLogAddr)
@@ -628,7 +634,7 @@ func (fs *btrfsFS) rewriteChunkTreeDevItemLocked(totalBytes, bytesUsed uint64) e
 // superblock. Caller must hold fs.mu.
 func (fs *btrfsFS) readBytesUsedLocked() (uint64, error) {
 	buf := make([]byte, 8)
-	if _, err := fs.rwa.ReadAt(buf, fs.partOffset+superblockOffset+int64(sbfBytesUsed)); err != nil {
+	if _, err := readPhysAt(fs.rwa, buf, fs.partOffset+superblockOffset+int64(sbfBytesUsed)); err != nil {
 		return 0, fmt.Errorf("read bytes_used: %w", err)
 	}
 	return binary.LittleEndian.Uint64(buf), nil

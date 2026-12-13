@@ -247,8 +247,12 @@ func OpenFromDevicesWithOptions(devs []BlockBackend, partIndex int, opts OpenOpt
 
 	sm, err := buildSpaceManager(pool, off, sb, fsRoot)
 	if err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("btrfs: build space manager: %w", err)
+		// Reads do not need the map, and the kernel mounts images whose
+		// trees are partly unreadable to us (forensic IgnoreChecksums
+		// opens, missing devices): keep Open working and refuse every
+		// write with the cause instead (writeRefusal).
+		sb.spaceErr = fmt.Errorf("build space manager: %w", err)
+		sm = nil
 	}
 
 	return &btrfsFS{f: pool, rwa: pool, partOffset: off, sb: sb, fsTreeRoot: fsRoot, sm: sm}, nil

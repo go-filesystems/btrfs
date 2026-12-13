@@ -281,3 +281,82 @@ func TestWalkNodeAddrsLenient_UnmappedChild(t *testing.T) {
 		t.Errorf("lenient walk visited %d nodes, want at least %d", n, want)
 	}
 }
+
+// An unreadable node of a live tree must not make Open fail (reads need no
+// free-space map, and the kernel's own mount may well succeed); it must make
+// every write refuse, with the cause.
+func TestOpen_UnreadableLiveTreeRefusesWritesNotReads(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "f.img")
+	f0, err := Format(img, 8<<20, FormatConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f0.WriteFile("/a.txt", []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f0.Close()
+	fsys, err := Open(img, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fsys.(*btrfsFS)
+	sb := fs.sb
+	data, err := os.ReadFile(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var victim uint64
+	if err := walkLeaves(bytes.NewReader(data), 0, sb, sb.rootLogAddr, func(buf []byte, items []leafItem) error {
+		for _, it := range items {
+			d := it.data(buf)
+			if it.k.typ != typeRootItem || len(d) < 0xDC || victim != 0 {
+				continue
+			}
+			b := binary.LittleEndian.Uint64(d[rootItemOffBytenr:])
+			if b != 0 && b != sb.chunkLogAddr && b != fs.fsTreeRoot && binary.LittleEndian.Uint32(d[0xD8:]) != 0 {
+				victim = b
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fs.Close()
+	if victim == 0 {
+		t.Fatal("no live referenced tree in the fixture; the test would be vacuous")
+	}
+	phys, err := sb.logToPhys(victim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[phys+100] ^= 0xFF // csum mismatch on that tree's root node
+	if err := os.WriteFile(img, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := Open(img, 0)
+	if err != nil {
+		t.Fatalf("Open must succeed: %v", err)
+	}
+	defer g.Close()
+	if got, err := g.ReadFile("/a.txt"); err != nil || string(got) != "hello" {
+		t.Errorf("ReadFile = %q, %v", got, err)
+	}
+	if err := g.WriteFile("/b.txt", []byte("x"), 0o644); err == nil {
+		t.Error("WriteFile succeeded on an incomplete free-space map")
+	}
+	if err := g.MkDir("/d", 0o755); err == nil {
+		t.Error("MkDir succeeded on an incomplete free-space map")
+	}
+}
+
+func TestWriteRefusal_SpaceErr(t *testing.T) {
+	sentinel := errors.New("cause")
+	if err := (&superblock{spaceErr: sentinel}).writeRefusal(); !errors.Is(err, sentinel) {
+		t.Errorf("writeRefusal = %v, want wrapped cause", err)
+	}
+	if err := (&superblock{}).writeRefusal(); err != nil {
+		t.Errorf("writeRefusal on a plain superblock = %v, want nil", err)
+	}
+}

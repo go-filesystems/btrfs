@@ -12,6 +12,11 @@ import (
 // On-disk the primary copy is at partition_offset + 0x10000 (64 KiB).
 // All fields are stored little-endian on disk.
 type superblock struct {
+	// spaceErr is why Open could not build the free-space map (an unreadable
+	// or unmappable tree node). Reads need no map; writeRefusal returns it so
+	// no write ever runs on an incomplete one.
+	spaceErr error
+
 	nodeSize     uint32
 	sectorSize   uint32
 	leafSize     uint32

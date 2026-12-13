@@ -1,6 +1,7 @@
 package filesystem_btrfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -716,6 +717,9 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 	// primary: a crash between the two leaves the older primary consistent
 	// with its own tree and the newer mirror recoverable by super-recover.
 	for _, mirrorOff := range []int64{0x4000000, 0x4000000000} {
+		if uint64(mirrorOff)+sbfSize > le.Uint64(buf[sbfTotalBytes:]) {
+			continue // slot lies outside the filesystem
+		}
 		mbuf := make([]byte, sbfSize)
 		if _, err := rwaAt.ReadAt(mbuf, partOff+mirrorOff); err != nil {
 			continue // image too small to carry this mirror
@@ -723,8 +727,13 @@ func writeSuperblock(rwaAt readerWriterAt, partOff int64, sb *superblock, newFsR
 		if le.Uint64(mbuf[sbfMagic:]) != sbMagic || verifySuperblockRMW(sb, mbuf, partOff+mirrorOff) != nil {
 			continue // unpopulated or corrupt: leave it for a repair tool
 		}
-		le.PutUint64(mbuf[sbfRootLogAddr:], sb.rootLogAddr)
-		le.PutUint64(mbuf[sbfGeneration:], gen+1)
+		if !bytes.Equal(mbuf[sbfUUID:sbfUUID+16], buf[sbfUUID:sbfUUID+16]) {
+			continue // another filesystem's superblock: not ours to rewrite
+		}
+		// The mirror becomes a full copy of the new primary (bytes_used,
+		// total_bytes, dev_item...) with only its own bytenr.
+		copy(mbuf, buf)
+		le.PutUint64(mbuf[sbfPhysAddr:], uint64(mirrorOff))
 		updateSuperblockCRC(mbuf)
 		if _, err := rwaAt.WriteAt(mbuf, partOff+mirrorOff); err != nil {
 			return fmt.Errorf("btrfs: write superblock mirror at %d: %w", mirrorOff, err)

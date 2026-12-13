@@ -2,6 +2,7 @@ package filesystem_btrfs
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,7 +127,7 @@ func TestWriteSuperblock_UpdatesMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fsys.WriteFile("/m", []byte("data"), 0o644); err != nil {
+	if err := fsys.WriteFile("/m", bytes.Repeat([]byte("data"), 16<<10), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	fsys.Close()
@@ -142,6 +143,31 @@ func TestWriteSuperblock_UpdatesMirror(t *testing.T) {
 	if mir.generation != prim.generation || mir.rootLogAddr != prim.rootLogAddr {
 		t.Errorf("mirror gen/root = %d/%#x, primary %d/%#x",
 			mir.generation, mir.rootLogAddr, prim.generation, prim.rootLogAddr)
+	}
+	// The mirror is a full copy of the primary except for its own bytenr and
+	// checksum: a stale bytes_used / total_bytes / dev_item would be adopted
+	// by readSuperblockFallback or super-recover.
+	pbuf := make([]byte, sbfSize)
+	mbuf := make([]byte, sbfSize)
+	if _, err := raw.ReadAt(pbuf, superblockOffset); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ReadAt(mbuf, mirrorOff); err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.LittleEndian.Uint64(mbuf[sbfPhysAddr:]); got != mirrorOff {
+		t.Errorf("mirror bytenr = %#x, want %#x", got, mirrorOff)
+	}
+	for _, f := range []struct {
+		name     string
+		off, len int
+	}{{"bytes_used", sbfBytesUsed, 8}, {"total_bytes", sbfTotalBytes, 8}, {"dev_item", sbfDevItem, 98}} {
+		if !bytes.Equal(pbuf[f.off:f.off+f.len], mbuf[f.off:f.off+f.len]) {
+			t.Errorf("mirror %s differs from the primary", f.name)
+		}
+	}
+	if bytes.Equal(pbuf[sbfBytesUsed:sbfBytesUsed+8], buf[sbfBytesUsed:sbfBytesUsed+8]) {
+		t.Errorf("test needs a write that moves bytes_used")
 	}
 
 	// The 256 GiB slot lies past the end of the image and stays absent.

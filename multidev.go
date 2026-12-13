@@ -96,6 +96,13 @@ func (p *devicePool) WriteAt(buf []byte, off int64) (int, error) {
 	return p.primary.WriteAt(buf, off)
 }
 
+// ReadPhysAt reads at a PHYSICAL byte offset of the primary device, bypassing
+// the chunk map. Superblock copies live at physical offsets, and WriteAt is
+// physical, so every superblock read-modify-write must read the same way.
+func (p *devicePool) ReadPhysAt(buf []byte, off int64) (int, error) {
+	return p.primary.ReadAt(buf, off)
+}
+
 // ReadAt routes the read based on the chunk profile.
 func (p *devicePool) ReadAt(buf []byte, off int64) (int, error) {
 	if p.sb == nil {

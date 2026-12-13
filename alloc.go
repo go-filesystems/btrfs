@@ -66,10 +66,7 @@ func buildSpaceManager(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot 
 	// Step 2: remove well-known fixed regions.
 	// Address 0 is reserved as a sparse-extent sentinel (diskBytenr==0 means no data).
 	sm.remove(0, uint64(sb.nodeSize))
-	// Superblock primary at 0x10000 (1 node) + mirrors at 64MiB + 256GiB.
-	for _, physSB := range []uint64{0x10000, 0x4000000} {
-		sm.remove(physSB, uint64(sb.nodeSize))
-	}
+	sm.reserveSuperblockStripes(uint64(sb.nodeSize))
 
 	// Step 3: walk the entire B-tree space and reserve node blocks.
 	_ = sm.reserveTreeNodes(r, partOff, sb, sb.rootLogAddr)
@@ -90,6 +87,17 @@ func buildSpaceManager(r io.ReaderAt, partOff int64, sb *superblock, fsTreeRoot 
 	}
 
 	return sm, nil
+}
+
+// reserveSuperblockStripes removes every superblock copy (64 KiB, 64 MiB and
+// 256 GiB: BTRFS_SUPER_MIRROR_MAX = 3 in the kernel's fs/btrfs/disk-io.c,
+// btrfs_sb_offset) from the free list. Every commit rewrites each mirror that
+// fits the device, so a block placed on one would be overwritten by it.
+func (sm *spaceManager) reserveSuperblockStripes(size uint64) {
+	sm.remove(uint64(superblockOffset), size)
+	for _, off := range superblockMirrorOffsets {
+		sm.remove(uint64(off), size)
+	}
 }
 
 // reserveRootTreeReferencedTrees scans the ROOT_TREE for ROOT_ITEMs and

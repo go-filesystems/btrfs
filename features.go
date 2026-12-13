@@ -16,12 +16,15 @@ var ErrUnsupportedFeature = errors.New("btrfs: unsupported feature flag, filesys
 // keep consistent on a write: RAID5/6 parity, zoned allocation, the v2 extent
 // tree, the RAID stripe tree and simple quotas.
 const (
-	incompatRAID56          uint64 = 1 << 7
-	incompatZoned           uint64 = 1 << 12
-	incompatExtentTreeV2    uint64 = 1 << 13
-	incompatRAIDStripeTree  uint64 = 1 << 14
-	incompatSimpleQuota     uint64 = 1 << 15
-	incompatKnownMask       uint64 = 1<<16 - 1 // bits 0..15 are assigned by the kernel
+	incompatRAID56         uint64 = 1 << 7
+	incompatZoned          uint64 = 1 << 12
+	incompatExtentTreeV2   uint64 = 1 << 13
+	incompatRAIDStripeTree uint64 = 1 << 14
+	// include/uapi/linux/btrfs.h:338 (v6.12):
+	//   #define BTRFS_FEATURE_INCOMPAT_SIMPLE_QUOTA	(1ULL << 16)
+	// Bit 15 is unassigned.
+	incompatSimpleQuota     uint64 = 1 << 16
+	incompatKnownMask       uint64 = 1<<15 - 1 | 1<<16 // bits 0..14 and 16 are assigned by the kernel
 	incompatWriteRefusedSet        = incompatRAID56 | incompatZoned | incompatExtentTreeV2 |
 		incompatRAIDStripeTree | incompatSimpleQuota
 )
@@ -31,8 +34,10 @@ const (
 // (free space tree, its valid flag, verity, block group tree); everything
 // above is unknown.
 const (
-	compatROBlockGroupTree uint64 = 1 << 3
-	compatROKnownMask      uint64 = 1<<4 - 1
+	compatROFreeSpaceTree      uint64 = 1 << 0
+	compatROFreeSpaceTreeValid uint64 = 1 << 1
+	compatROBlockGroupTree     uint64 = 1 << 3
+	compatROKnownMask          uint64 = 1<<4 - 1
 )
 
 // writeRefusal reports why writes must be refused, or nil. An unassigned bit

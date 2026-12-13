@@ -47,11 +47,11 @@ func (fs *btrfsFS) SetLabel(label string) error {
 
 	// Try each canonical mirror offset; the primary at 0x10000 must
 	// succeed, mirrors at 64 MiB / 256 GiB are best-effort.
-	mirrors := []int64{0x10000, 0x4000000, 0x4000000000}
+	mirrors := append([]int64{superblockOffset}, superblockMirrorOffsets[:]...)
 	writtenPrimary := false
 	for i, sbOff := range mirrors {
 		buf := make([]byte, sbfSize)
-		if _, err := fs.rwa.ReadAt(buf, fs.partOffset+sbOff); err != nil {
+		if _, err := readPhysAt(fs.rwa, buf, fs.partOffset+sbOff); err != nil {
 			if i == 0 {
 				return fmt.Errorf("btrfs SetLabel: read primary superblock: %w", err)
 			}

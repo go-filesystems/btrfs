@@ -104,9 +104,11 @@ func TestReserveDataExtents_AllEdgeCases(t *testing.T) {
 		nodeSize: testNodeSize,
 		freeExts: []freeExtent{{physStart: 0, size: testImageSize}},
 	}
+	// The short and sparse extents are skipped; the unmapped one is a
+	// refusal (#73), not a silent skip.
 	err := sm.reserveDataExtents(imgBuf, 0, sb, testFsPhys)
-	if err != nil {
-		t.Fatalf("reserveDataExtents: %v", err)
+	if err == nil {
+		t.Fatal("reserveDataExtents: expected an error for the unmapped extent")
 	}
 }
 

@@ -561,6 +561,9 @@ func overwriteFile(rwaAt readerWriterAt, rws readerWriterAt, partOff int64,
 // disk_bytenr cannot put a foreign range on the free list.
 func freeInodeExtents(r io.ReaderAt, partOff int64, sb *superblock, sm *spaceManager, fsTreeRoot uint64, ino uint64) error {
 	items, err := collectPrefixItems(r, partOff, sb, fsTreeRoot, ino, typeExtentData)
+	if isNotFoundErr(err) {
+		return nil // an inode with no EXTENT_DATA items owns no data
+	}
 	if err != nil {
 		return fmt.Errorf("btrfs: list extents of inode %d: %w", ino, err)
 	}

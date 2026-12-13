@@ -3,6 +3,7 @@ package filesystem_btrfs
 import (
 	"encoding/binary"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -22,21 +23,21 @@ func TestPrimaryReads_DeviceErrorsPropagate(t *testing.T) {
 	fs := fsys.(*btrfsFS)
 	fs.Close() // every later read fails
 
-	if err := updateSuperBytesUsed(fs.rwa, fs.partOffset, fs.sb, 1); err == nil {
-		t.Error("updateSuperBytesUsed: want an error from a closed device")
+	// The error must be the READ failure, not the checksum failure a zeroed
+	// buffer would give later.
+	want := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "read superblock") {
+			t.Errorf("%s: %v, want a 'read superblock' error from a closed device", name, err)
+		}
 	}
-	if _, err := fs.readBytesUsedLocked(); err == nil {
-		t.Error("readBytesUsedLocked: want an error from a closed device")
+	want("updateSuperBytesUsed", updateSuperBytesUsed(fs.rwa, fs.partOffset, fs.sb, 1))
+	if _, err = fs.readBytesUsedLocked(); err == nil || !strings.Contains(err.Error(), "file already closed") {
+		t.Errorf("readBytesUsedLocked: %v, want the closed-file read error", err)
 	}
-	if err := fs.rewriteSysChunkArrayEntryLocked(1, 1); err == nil {
-		t.Error("rewriteSysChunkArrayEntryLocked: want an error from a closed device")
-	}
-	if err := fs.deleteSysChunkArrayEntryLocked(1); err == nil {
-		t.Error("deleteSysChunkArrayEntryLocked: want an error from a closed device")
-	}
-	if err := fs.rewriteResizedSuperblockLocked(fs.sb.totalBytes); err == nil {
-		t.Error("rewriteResizedSuperblockLocked: want an error from a closed device")
-	}
+	want("rewriteSysChunkArrayEntryLocked", fs.rewriteSysChunkArrayEntryLocked(1, 1))
+	want("deleteSysChunkArrayEntryLocked", fs.deleteSysChunkArrayEntryLocked(1))
+	want("rewriteResizedSuperblockLocked", fs.rewriteResizedSuperblockLocked(fs.sb.totalBytes))
 }
 
 func TestPhysRange_PhysicalOverflow(t *testing.T) {
